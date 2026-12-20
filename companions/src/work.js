@@ -86,7 +86,7 @@ export const isCompanionName = (path) => {
  */
 export const candidateNotes = (paths) => paths.filter(isCompanionName);
 
-const ORDER = ["move", "name_taken", "stale", "new", "orphan"];
+const ORDER = ["move", "repoint", "name_taken", "stale", "new", "orphan"];
 
 /**
  * The companion work. `files`: [{ path, etag }] (every
@@ -94,6 +94,10 @@ const ORDER = ["move", "name_taken", "stale", "new", "orphan"];
  * Item types, in the order an agent should do them:
  * - move: a companion is at the wrong path (its file was renamed or moved, or
  *   its front matter names another file). Move the note to `to`.
+ * - repoint: a companion already has its file's name, "<file>.comp.md", but
+ *   its front matter names another file (`from_file`) that is gone or has its
+ *   own companion: both were moved (or copied) together by hand. The note
+ *   stays where it is; only its `source` and embed are pointed at `file`.
  * - name_taken: a regular (non-companion) note holds the companion's name.
  * - stale: the file changed since the note was written (or came back after
  *   being marked orphan).
@@ -115,8 +119,23 @@ export function findWork(files, rows) {
   const claimed = new Set(); // files whose companion is being moved into place
   const orphans = [];
 
+  // The note's own name says which file it belongs to. When that file exists and the front matter names
+  // another one that is gone (or already has its own companion), the two were moved or copied together by
+  // hand: the note is in place, only its front matter is behind.
+  const repointed = new Map(); // file -> its companion that only needs its front matter fixed
+  for (const c of companions) {
+    const own = sourceByName(c.path);
+    if (own === c.source || !etags.has(c.path) || !etags.has(own)) continue;
+    const srcHasOwn = etags.has(c.source) && byPath.get(companionPath(c.source))?.source === c.source;
+    if (etags.has(c.source) && !srcHasOwn) continue; // the file it names needs it more: a move (below)
+    repointed.set(own, c);
+    claimed.add(own);
+    items.push({ type: "repoint", note: c.path, file: own, etag: etags.get(own), from_file: c.source, stale: c.orphan || c.source_etag !== etags.get(own) });
+  }
+
   for (const c of companions) {
     if (!etags.has(c.path)) continue; // row outlived its note; the next reconcile drops it
+    if (repointed.get(sourceByName(c.path)) === c) continue;
     const src = c.source;
     const want = companionPath(src);
     if (etags.has(src) && !needsCompanion(src)) continue; // a text file needs no companion: left alone
@@ -124,6 +143,7 @@ export function findWork(files, rows) {
       if (c.path === want) continue; // handled with its file below
       const holder = byPath.get(want);
       if (holder && holder.source === src) continue; // the right note exists too; this one is a duplicate, left alone
+      if (repointed.has(src)) continue; // the right note is there, about to point at it; this one is a duplicate
       claimed.add(src);
       items.push({ type: "move", note: c.path, to: want, file: src, etag: etags.get(src), stale: c.source_etag !== etags.get(src) });
     } else if (!c.orphan) {

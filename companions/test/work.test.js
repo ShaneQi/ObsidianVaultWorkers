@@ -84,6 +84,51 @@ test("findWork: ambiguous rename stays orphan + new", () => {
   assert.deepEqual(w.map((i) => i.type), ["new", "new", "orphan"]);
 });
 
+test("findWork: a file and its companion moved together by hand", () => {
+  const files = [
+    // Moved together, front matter still names the old path; one also changed, one was marked orphan before.
+    { path: "H/T/a.pdf", etag: "a1" }, { path: "H/T/a.pdf.comp.md", etag: "x" },
+    { path: "H/T/b.pdf", etag: "b2" }, { path: "H/T/b.pdf.comp.md", etag: "x" },
+    { path: "H/T/c.pdf", etag: "c1" }, { path: "H/T/c.pdf.comp.md", etag: "x" },
+    // Moved, but the old companion was left behind too.
+    { path: "H/T/d.pdf", etag: "d1" }, { path: "H/T/d.pdf.comp.md", etag: "x" }, { path: "H/d.pdf.comp.md", etag: "x" },
+    // Copied: the original keeps its own companion.
+    { path: "e.pdf", etag: "e1" }, { path: "e.pdf.comp.md", etag: "x" }, { path: "Copy/e.pdf", etag: "e1" }, { path: "Copy/e.pdf.comp.md", etag: "x" },
+    // The file was renamed on the way, so the companion has the old name: still a move.
+    { path: "N/new.pdf", etag: "f1" }, { path: "N/old.pdf.comp.md", etag: "x" },
+  ];
+  const w = findWork(files, [
+    { path: "H/T/a.pdf.comp.md", source: "H/a.pdf", source_etag: "a1", orphan: false },
+    { path: "H/T/b.pdf.comp.md", source: "H/b.pdf", source_etag: "b1", orphan: false },
+    { path: "H/T/c.pdf.comp.md", source: "H/c.pdf", source_etag: "c1", orphan: true },
+    { path: "H/T/d.pdf.comp.md", source: "H/d.pdf", source_etag: "d1", orphan: false },
+    { path: "H/d.pdf.comp.md", source: "H/d.pdf", source_etag: "d1", orphan: false },
+    { path: "e.pdf.comp.md", source: "e.pdf", source_etag: "e1", orphan: false },
+    { path: "Copy/e.pdf.comp.md", source: "e.pdf", source_etag: "e1", orphan: false },
+    { path: "N/old.pdf.comp.md", source: "O/old.pdf", source_etag: "f1", orphan: false },
+  ]);
+  assert.deepEqual(w.map((i) => [i.type, i.note, i.to ?? i.file]), [
+    ["move", "N/old.pdf.comp.md", "N/new.pdf.comp.md"],
+    ["repoint", "Copy/e.pdf.comp.md", "Copy/e.pdf"],
+    ["repoint", "H/T/a.pdf.comp.md", "H/T/a.pdf"],
+    ["repoint", "H/T/b.pdf.comp.md", "H/T/b.pdf"],
+    ["repoint", "H/T/c.pdf.comp.md", "H/T/c.pdf"],
+    ["repoint", "H/T/d.pdf.comp.md", "H/T/d.pdf"],
+    ["orphan", "H/d.pdf.comp.md", "H/d.pdf"],
+  ]);
+  const by = Object.fromEntries(w.filter((i) => i.type === "repoint").map((i) => [i.file, i]));
+  assert.deepEqual(by["H/T/a.pdf"], { type: "repoint", note: "H/T/a.pdf.comp.md", file: "H/T/a.pdf", etag: "a1", from_file: "H/a.pdf", stale: false });
+  assert.equal(by["H/T/b.pdf"].stale, true, "the file changed too: rewritten after");
+  assert.equal(by["H/T/c.pdf"].stale, true, "was marked orphan");
+  // Once pointed at their files, nothing is left but the rewrites.
+  const after = findWork(files, [
+    { path: "H/T/a.pdf.comp.md", source: "H/T/a.pdf", source_etag: "a1", orphan: false },
+    { path: "H/T/b.pdf.comp.md", source: "H/T/b.pdf", source_etag: "b1", orphan: false },
+    { path: "H/T/c.pdf.comp.md", source: "H/T/c.pdf", source_etag: "c1", orphan: false },
+  ]);
+  assert.deepEqual(after.filter((i) => /^H\/T\/[abc]\./.test(i.file)).map((i) => [i.type, i.file]), [["stale", "H/T/b.pdf"]]);
+});
+
 test("candidateNotes: a companion has one name, <file>.comp.md", () => {
   const paths = [
     "Scan.pdf", "Scan.pdf.comp.md", "a.png.comp.md", "b.txt.comp.md", "c.md.comp.md", "Meeting 2.5.md", "notes.comp.md",

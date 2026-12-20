@@ -102,6 +102,7 @@ export const TOOLS = [
       if (r.routine_left) data.routine_left = r.routine_left;
       const did = r.done ? [
         r.done.moved.length && `moved ${r.done.moved.length}`,
+        r.done.repointed.length && `pointed ${r.done.repointed.length} companion(s) moved by hand at their file`,
         r.done.renamed.length && `renamed ${r.done.renamed.length} regular note(s)`,
         r.done.orphaned.length && `marked ${r.done.orphaned.length} orphan`,
         r.done.failed.length && `${r.done.failed.length} failed`,

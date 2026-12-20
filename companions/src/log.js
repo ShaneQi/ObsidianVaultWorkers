@@ -8,7 +8,8 @@
 // Operations (`op`):
 //   start   a start call (the agent asked for its instructions)
 //   list    a get_companion_work call (what it found and did)
-//   move    a companion moved next to its file (note -> to)
+//   move    a companion moved next to its file (note -> to), or found already
+//           next to it after a move by hand (no `to`; only its front matter changed)
 //   rename  a regular note renamed out of a companion's way (note -> to)
 //   orphan  a companion marked orphan (its file is gone)
 //   read    read_companion_source (the agent read a file)

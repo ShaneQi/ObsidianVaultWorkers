@@ -138,6 +138,37 @@ test("moves, orphan marks and regular notes in the way are done without the agen
   assert.equal(again.total, 1);
 });
 
+test("a file and its companion moved together by hand: front matter fixed, no move, logged without an error", async () => {
+  const { r2, call, work, text } = setup();
+  await r2.device("Health/Mom/scan.pdf", "same bytes");
+  for (const i of (await work()).items) await call("write_companion", { file: i.file, etag: i.etag, text: "extracted", content: `About ${i.file}` });
+  const written = await text("Health/Mom/scan.pdf.comp.md");
+  // On a device: move both into a subfolder; the companion keeps its old front matter.
+  await r2.delete("Health/Mom/scan.pdf");
+  await r2.delete("Health/Mom/scan.pdf.comp.md");
+  await r2.device("Health/Mom/TestResults/scan.pdf", "same bytes");
+  await r2.device("Health/Mom/TestResults/scan.pdf.comp.md", written);
+
+  const w = await work();
+  assert.deepEqual(w.done.moved, []);
+  assert.deepEqual(w.done.repointed, [{ note: "Health/Mom/TestResults/scan.pdf.comp.md", file: "Health/Mom/TestResults/scan.pdf", from_file: "Health/Mom/scan.pdf" }]);
+  assert.deepEqual(w.done.failed, []);
+  assert.deepEqual(w.done.orphaned, []);
+  assert.deepEqual(w.items, [], "same bytes: nothing to rewrite");
+  const t = await text("Health/Mom/TestResults/scan.pdf.comp.md");
+  assert.match(t, /source: "\[\[Health\/Mom\/TestResults\/scan\.pdf\]\]"/);
+  assert.match(t, /^!\[\[Health\/Mom\/TestResults\/scan\.pdf\]\]$/m);
+  assert.match(t, /About Health\/Mom\/scan\.pdf/, "the text stays");
+
+  const logs = (await call("list_companion_logs", { op: "move" })).out.logs;
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].error, undefined);
+  assert.equal(logs[0].note, "Health/Mom/TestResults/scan.pdf.comp.md");
+  assert.match(logs[0].detail, /already next to its file/);
+
+  assert.equal((await work()).done, undefined, "nothing routine left");
+});
+
 test("notes with other names are never companions", async () => {
   const { r2, work, text } = setup();
   await r2.device("a.pdf", "pdf");
