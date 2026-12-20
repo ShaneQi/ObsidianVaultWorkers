@@ -20,6 +20,7 @@ import { SUFFIX, candidateNotes, companionInfo, companionPath, findWork, needsCo
 
 export const MAX_READS = 300; // candidate notes read per call; the rest wait for the next call
 export const MAX_ROUTINE = 30; // moves, renames and orphan marks per call (each a dozen or so subrequests)
+const ROUTINE = ["move", "repoint", "name_taken", "orphan"];
 export const MAX_FILE_BYTES = 25_000_000;
 export const MAX_CONTENT = 1_000_000; // characters
 export const TEXT_KINDS = ["extracted", "described", "none"];
@@ -119,13 +120,14 @@ export class Companions {
 
   /**
    * Does up to MAX_ROUTINE routine items: moves (then points the note at its
-   * file), renames a regular note out of a companion's way, marks orphans.
-   * Returns { moved, renamed, orphaned, failed, left }.
+   * file), points a companion that was moved by hand at its file, renames a
+   * regular note out of a companion's way, marks orphans.
+   * Returns { moved, repointed, renamed, orphaned, failed, left }.
    */
   async doRoutine(items) {
-    const done = { moved: [], renamed: [], orphaned: [], failed: [], left: 0 };
+    const done = { moved: [], repointed: [], renamed: [], orphaned: [], failed: [], left: 0 };
     const logs = [];
-    const routine = items.filter((i) => i.type === "move" || i.type === "name_taken" || i.type === "orphan");
+    const routine = items.filter((i) => ROUTINE.includes(i.type));
     for (const [n, i] of routine.entries()) {
       if (n >= MAX_ROUTINE) {
         done.left = routine.length - n;
@@ -145,6 +147,13 @@ export class Companions {
           await this.remember(i.to, r.version, after);
           done.moved.push({ from: i.note, to: i.to, file: i.file });
           logs.push({ op: "move", file: i.file, note: i.note, to: i.to, detail: "moved next to its file" });
+        } else if (i.type === "repoint") {
+          // Moved by hand together with its file: no move, only the front matter catches up.
+          let after;
+          const r = await this.vault.modify(i.note, "companion", (t) => ({ text: (after = pointAt(t, i.file)) }));
+          await this.remember(i.note, r.version, after);
+          done.repointed.push({ note: i.note, file: i.file, from_file: i.from_file });
+          logs.push({ op: "move", file: i.file, note: i.note, detail: `already next to its file (moved by hand); now points at it instead of ${i.from_file}` });
         } else {
           const to = await this.freeName(i.note);
           await this.vault.move(i.note, to);
@@ -297,6 +306,7 @@ function listDetail(r) {
   const d = r.done;
   const did = d ? [
     d.moved.length && `moved ${d.moved.length}`,
+    d.repointed.length && `${d.repointed.length} already in place`,
     d.renamed.length && `renamed ${d.renamed.length}`,
     d.orphaned.length && `marked ${d.orphaned.length} orphan`,
     d.failed.length && `${d.failed.length} failed`,
