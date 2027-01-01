@@ -401,13 +401,22 @@ export class Vault {
    * other notes and canvases are rewritten to the new path, in the style they
    * were written in, as Obsidian does; and the moved note's own relative
    * Markdown links are re-aimed from its new folder.
+   *
+   * The bytes stay the same, so the file keeps its etag (R2's etag is the
+   * content's MD5). The sync plugin relies on that to recognise the move and
+   * rename its own copy instead of downloading the file again.
+   *
+   * `etag`: move only that version, else Conflict (the sync API). `mtime`
+   * (seconds, as a string): the device's modification time, default now. A
+   * file that changes while it is being moved stays where it is (Conflict).
    */
-  async move(fromInput, toInput, dryRun = false, { updateLinks = true } = {}) {
+  async move(fromInput, toInput, dryRun = false, { updateLinks = true, etag, mtime } = {}) {
     const from = visiblePath(fromInput);
     const { path: to, renamed_from: renamed } = newFilePath(visiblePath(toInput));
     const named = renamed ? { renamed_from: renamed, note: RENAMED_NOTE } : {};
     if (from === to) throw new UserError("INVALID_ARGUMENTS: from and to are the same");
     const src = await this.#bucket.get(from);
+    if (etag !== undefined && src?.etag !== etag) throw new Conflict(from, src?.etag ?? null);
     if (!src) throw new UserError(`NOT_FOUND: '${from}' does not exist`);
     if (await this.#bucket.head(to)) throw new UserError(`EXISTS: '${to}' already exists`);
     const plan = updateLinks ? await this.linkPlan(from, to) : null;
@@ -428,11 +437,18 @@ export class Vault {
     const body = await src.arrayBuffer();
     const put = await this.#bucket.put(to, body, {
       httpMetadata: src.httpMetadata,
-      customMetadata: this.meta(src.customMetadata?.ctime),
+      customMetadata: this.meta(src.customMetadata?.ctime, mtime),
       onlyIf: new Headers({ "If-None-Match": "*" }),
     });
     if (!put) throw new UserError(`EXISTS: '${to}' already exists`);
     const history = await this.backup(src, body, "move");
+    // As in #erase: R2's delete takes no etag condition, so look once more.
+    const latest = await this.#bucket.head(from);
+    if (latest?.etag !== src.etag) {
+      // Undo the copy, unless someone already changed that too.
+      if ((await this.#bucket.head(to))?.etag === put.etag) await this.#bucket.delete(to);
+      throw new Conflict(from, latest?.etag ?? null, "while moving");
+    }
     await this.#bucket.delete(from);
     await this.reindex(async (ix) => {
       await ix.remove(from);

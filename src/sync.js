@@ -9,8 +9,16 @@
 //   PUT    /sync/file?path=P        body = new bytes; needs If-Match: <etag>, or
 //                                   If-None-Match: * to create; X-Mtime optional
 //   DELETE /sync/file?path=P        needs If-Match: <etag>
+//   POST   /sync/move               {"from": P, "to": Q}; needs If-Match: <etag of P>;
+//                                   X-Mtime optional. Moves the file inside the bucket,
+//                                   so a file moved on a device isn't uploaded again.
 //
-// A failed condition answers 412 with {"etag": <current etag or null>}.
+// A failed condition answers 412 with {"etag": <current etag or null>}; a move
+// onto a taken path answers 409. Either way nothing changed, and the plugin
+// falls back to an upload and a delete, as it does when this route is missing
+// (a Worker older than the plugin). A device's move doesn't update links in
+// other notes: Obsidian already did that on the device, and those edits sync
+// by themselves.
 // Every overwrite and delete first copies the old version to .history/, as
 // MCP edits do, so list_note_versions covers sync changes too, and every
 // change updates the D1 search index at once when there is one. All of it is
@@ -48,6 +56,19 @@ export async function handleSync(request, bucket, index = null, now = () => new 
     if (url.pathname === "/sync/manifest") {
       if (request.method !== "GET") return new Response("Method not allowed\n", { status: 405, headers: { Allow: "GET" } });
       return json({ files: await vault.manifest(), server_time: now().toISOString() });
+    }
+    if (url.pathname === "/sync/move") {
+      if (request.method !== "POST") return new Response("Method not allowed\n", { status: 405, headers: { Allow: "POST" } });
+      const etag = unquote(request.headers.get("If-Match"));
+      if (!etag) return json({ error: "PRECONDITION_REQUIRED: send If-Match" }, 428);
+      const body = await request.json().catch(() => null);
+      if (typeof body?.from !== "string" || typeof body?.to !== "string") {
+        throw new UserError("INVALID_ARGUMENTS: send {\"from\": path, \"to\": path}");
+      }
+      if (isBadPath(body.to)) throw new UserError(`BAD_NAME: some devices can't create '${body.to}'`);
+      const mtime = mtimeFrom(request, now);
+      const f = await vault.move(body.from, body.to, false, { updateLinks: false, etag, mtime });
+      return json({ path: f.path, from: f.from, etag: f.version, size: f.size, mtime: Number(mtime) }, 200, { ETag: `"${f.version}"` });
     }
     if (url.pathname !== "/sync/file") return new Response("Not found\n", { status: 404 });
     const path = syncPath(url);
@@ -94,7 +115,7 @@ export async function handleSync(request, bucket, index = null, now = () => new 
     return new Response("Method not allowed\n", { status: 405, headers: { Allow: "GET, PUT, DELETE" } });
   } catch (e) {
     if (e instanceof Conflict) return precondition(e.etag);
-    if (e instanceof UserError && /^NO_FREE_NAME/.test(e.message)) return json({ error: e.message }, 409);
+    if (e instanceof UserError && /^(NO_FREE_NAME|EXISTS)/.test(e.message)) return json({ error: e.message }, 409);
     if (e instanceof UserError) return json({ error: e.message }, 400);
     throw e;
   }
