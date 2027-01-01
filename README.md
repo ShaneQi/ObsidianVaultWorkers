@@ -353,8 +353,26 @@ Remotely Save's `mtime`/`ctime` metadata, copy the old version to `.history/`
 | `GET /sync/file?path=` | same | File bytes; `ETag` and `X-Mtime` headers |
 | `PUT /sync/file?path=` | same | Write with `If-Match: <etag>` or `If-None-Match: *` (create); optional `X-Mtime` (seconds). `412` + current etag if the file changed. A create whose name has `\ : * ? " < > \|` is saved under a safe name and answers `path` and `renamed_from` |
 | `DELETE /sync/file?path=` | same | Delete with `If-Match: <etag>`; `412` if it changed |
+| `POST /sync/move` | same | Move inside the bucket: `{"from","to"}` with `If-Match: <etag of from>`; optional `X-Mtime`. `412` + current etag if the file changed, `409` if `to` is taken; nothing changes in either case |
 | `POST /sync/reindex` | same | One search index rebuild batch (the plugin's "Rebuild server search index"); JSON `indexed`, `pending`, `done` |
 | `GET /health` | none | `ok` |
+
+**Moves don't transfer contents again.** A file keeps its etag when it moves, because the
+etag is the MD5 of its bytes. Both directions build on that:
+
+- *Moved on a device:* the plugin finds that a file it knew is gone and a new one has the
+  same contents, and calls `POST /sync/move`. The Worker moves the object, keeps a copy in
+  `.history/` under the old path (reason `move`) and logs one `move` row with source
+  `plugin`. Links in other notes are not touched: Obsidian updated them on the device, and
+  those edits sync by themselves.
+- *Moved by `move_note`, the web editor, the companion Worker or the hourly name fix, or on
+  another device:* these all move inside the bucket (`Vault.move`). A device sees in the
+  manifest that a path is gone and a new path has the same etag, and renames its own copy.
+  If the move also changed the file (its own relative links, or a companion's front matter),
+  the etag is new and the device downloads it.
+
+Older plugins ignore `/sync/move` and keep syncing a move as an upload plus a delete. Newer
+plugins do the same when the Worker doesn't have the route yet.
 
 Setup:
 

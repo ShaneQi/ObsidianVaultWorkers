@@ -146,6 +146,24 @@ test("a move never overwrites a destination created meanwhile", async () => {
   assert.equal(textOf(r2, "A.md"), "a");
 });
 
+test("a file edited while it is being moved stays put with the edit, and the copy is undone", async () => {
+  const r2 = new RacyR2("A.md");
+  const e = { ...ACCESS_ENV, VAULT: r2 };
+  const first = await r2.put("A.md", "old");
+  const res = await syncWorker.fetch(
+    new Request("https://vault.example/sync/move", {
+      method: "POST",
+      body: JSON.stringify({ from: "A.md", to: "B.md" }),
+      headers: { "Cf-Access-Jwt-Assertion": SERVICE, "If-Match": `"${first.etag}"` },
+    }),
+    e,
+  );
+  assert.equal(res.status, 412);
+  assert.equal((await res.json()).etag, r2.meta("A.md").etag);
+  assert.equal(textOf(r2, "A.md"), "edited on the phone meanwhile");
+  assert.equal(r2.objects.has("B.md"), false);
+});
+
 test("internal files: only .vault-mcp/, no .history/ copy", async () => {
   const r2 = new FakeR2();
   const v = new Vault(r2);

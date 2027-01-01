@@ -145,3 +145,50 @@ test("a new file with ':' in its name is stored under a safe name; edits to an e
   assert.equal(r.status, 200);
   assert.equal(r.data.path, "Old:name.md");
 });
+
+const move = (e, from, to, etag, headers = {}) =>
+  req(e, "POST", "/sync/move", { body: JSON.stringify({ from, to }), headers: { "Content-Type": "application/json", ...(etag && { "If-Match": `"${etag}"` }), ...headers } });
+
+test("a device's move: same bytes and etag at the new path, old copy in .history/, one plugin move row", async () => {
+  const { FakeD1 } = await import("./helpers/fake-d1.js");
+  const { ChangeLog } = await import("../src/change-log.js");
+  const { SearchIndex } = await import("../src/search-index.js");
+  const e = env({ SEARCH: new FakeD1() });
+  e.VAULT.contentEtags = true; // as real R2
+  await new SearchIndex(e.SEARCH).reconcile(new Vault(e.VAULT));
+  const { data } = await req(e, "PUT", file("A/okapi.md"), { body: "striped legs", headers: { "If-None-Match": "*", "X-Mtime": "1700000001" } });
+  await req(e, "PUT", file("Index.md"), { body: "see [[A/okapi]]", headers: { "If-None-Match": "*" } });
+
+  const r = await move(e, "A/okapi.md", "B/C/okapi.md", data.etag, { "X-Mtime": "1700000002.5" });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.data, { path: "B/C/okapi.md", from: "A/okapi.md", etag: data.etag, size: 12, mtime: 1700000002.5 });
+  assert.equal(e.VAULT.meta("A/okapi.md"), undefined);
+  assert.deepEqual(e.VAULT.meta("B/C/okapi.md").customMetadata, { mtime: "1700000002.5", ctime: "1700000001" });
+  assert.equal([...e.VAULT.objects.keys()].filter((k) => k.startsWith(".history/A/okapi.md/")).length, 1);
+  assert.equal(await (await e.VAULT.get("Index.md")).text(), "see [[A/okapi]]", "the device updates links, not the server");
+  assert.deepEqual((await new SearchIndex(e.SEARCH).search("striped", "", 10)).map((x) => x.path), ["B/C/okapi.md"]);
+  const { changes } = await new ChangeLog(e.SEARCH).list({ op: "move" });
+  assert.deepEqual(changes.map((c) => [c.source, c.path, c.new_path, c.old_etag, c.new_etag]), [["plugin", "A/okapi.md", "B/C/okapi.md", data.etag, data.etag]]);
+  assert.deepEqual((await new ChangeLog(e.SEARCH).list({ path: "B/C/okapi.md" })).changes.map((c) => c.op), ["move"], "no create or delete rows");
+});
+
+test("a move needs the etag to hold and the new path to be free, and changes nothing otherwise", async () => {
+  const e = env();
+  const a = await e.VAULT.put("A.md", "a");
+  const b = await e.VAULT.put("B.md", "b");
+  const before = () => [...e.VAULT.objects.keys()].sort();
+  assert.equal((await move(e, "A.md", "C.md")).status, 428);
+  let r = await move(e, "A.md", "C.md", "stale");
+  assert.deepEqual([r.status, r.data], [412, { error: "CHANGED", etag: a.etag }]);
+  r = await move(e, "Gone.md", "C.md", "x");
+  assert.deepEqual([r.status, r.data], [412, { error: "CHANGED", etag: null }]);
+  r = await move(e, "A.md", "B.md", a.etag);
+  assert.equal(r.status, 409);
+  assert.match(r.data.error, /^EXISTS/);
+  assert.equal(e.VAULT.meta("B.md").etag, b.etag);
+  for (const to of [".obsidian/x.md", "../x.md", "a:b.md", "A.md", ""]) assert.equal((await move(e, "A.md", to, a.etag)).status, 400, to);
+  assert.equal((await move(e, ".history/A.md", "C.md", a.etag)).status, 400);
+  assert.equal((await req(e, "POST", "/sync/move", { body: "nope", headers: { "If-Match": a.etag } })).status, 400);
+  assert.equal((await req(e, "GET", "/sync/move")).status, 405);
+  assert.deepEqual(before(), ["A.md", "B.md"]);
+});
